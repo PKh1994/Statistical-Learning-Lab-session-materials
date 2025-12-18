@@ -1,0 +1,244 @@
+
+---
+title: "ECON 484 Lab 6"
+author: "Khashayar Pourtaheri"
+date: "05/07/2024"
+---
+
+# Random Numbers and the Bootstrap
+
+This lab demonstrates how to:
+
+1. Split a dataset into 10 random, mutually exclusive, approximately equal parts.
+2. Perform cross-validation and bootstrap methods using `boot`.
+3. Fit polynomial regression models and assess their performance.
+4. Implement ridge regression, cross-validation for lambda, and double-lasso using `glmnet` and `hdm`.
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  message = FALSE,
+  warning = FALSE
+)
+set.seed(123)
+```
+
+## 1. Load Required Packages
+
+```{r load-packages}
+# install.packages(c("caret", "boot", "ISLR", "ISLR2", "glmnet", "hdm"))
+library(caret)
+library(boot)
+library(ISLR2)
+library(glmnet)
+```
+
+## 2. Example Dataset
+
+```{r example-data}
+df <- Auto
+head(df)
+```
+
+## 3. Split Data into 10 Random, Mutually Exclusive Folds
+
+### Base R Method
+```{r split-base}
+df_rows <- nrow(df)
+folds <- sample(rep(1:10, length.out = df_rows))
+splits <- split(df, folds)
+sapply(splits, nrow)
+```
+
+### caret Package Method
+```{r split-caret}
+idx_list <- createFolds(seq_len(df_rows), k = 10, list = TRUE)
+splits2 <- lapply(idx_list, function(ix) df[ix, ])
+sapply(splits2, nrow)
+```
+
+## 4. Leave-One-Out and 10-Fold Cross-Validation with glm
+
+```{r cv-glm}
+glm.fit <- glm(mpg ~ horsepower, data = Auto)
+cv.err <- cv.glm(Auto, glm.fit)
+cv.err$delta
+```
+
+### Polynomial Degrees from 1 to 10
+```{r poly-cv}
+cv.error <- rep(0, 10)
+for (i in 1:10) {
+  glm.fit <- glm(mpg ~ poly(horsepower, i), data = Auto)
+  cv.error[i] <- cv.glm(Auto, glm.fit)$delta[1]
+}
+cv.error
+```
+
+### 10-Fold Cross-Validation with Set Seed
+```{r poly-cv-10}
+set.seed(17)
+cv.error.10 <- rep(0, 10)
+for (i in 1:10) {
+  glm.fit <- glm(mpg ~ poly(horsepower, i), data = Auto)
+  cv.error.10[i] <- cv.glm(Auto, glm.fit, K = 10)$delta[1]
+}
+cv.error.10
+```
+
+## 5. Bias–Variance Tradeoff with Polynomial Regression
+
+```{r bias-variance}
+poly.degree <- seq(1, 20)
+train <- sample(1:nrow(df), 0.5 * nrow(df))
+
+# Estimate MSE for each degree
+mse.estimates <- lapply(poly.degree, function(q) {
+  fmla <- formula(paste0("mpg ~ poly(horsepower, ", q, ")"))
+  ols <- lm(fmla, data = df[train, ])
+  y.hat.train <- predict(ols)
+  y.train <- df[train, "mpg"]
+  y.hat.test <- predict(ols, newdata = df[-train, ])
+  y.test <- df[-train, "mpg"]
+  data.frame(
+    mse.train = mean((y.hat.train - y.train)^2),
+    mse.test = mean((y.hat.test - y.test)^2)
+  )
+})
+
+# Convert list to data frame
+mse.estimates <- do.call(rbind, mse.estimates)
+
+# Plot with clearer formatting
+plot(poly.degree, mse.estimates$mse.train,
+     type = "o", col = "blue", lty = 1, pch = 16,
+     ylim = range(mse.estimates),
+     xlab = "Polynomial Degree", ylab = "MSE",
+     main = "Bias-Variance Tradeoff: MSE by Polynomial Degree")
+lines(poly.degree, mse.estimates$mse.test,
+      type = "o", col = "red", lty = 2, pch = 17)
+
+legend("topright", legend = c("Training MSE", "Validation MSE"),
+       col = c("blue", "red"), lty = 1:2, pch = c(16, 17), bty = "n", cex = 0.8)
+
+# Annotate for bias–variance interpretation
+text(poly.degree[1], max(mse.estimates$mse.test) * 0.95,
+     labels = "← High Bias\nLow Variance", pos = 4, col = "gray30")
+text(poly.degree[length(poly.degree)], max(mse.estimates$mse.test) * 0.95,
+     labels = "Low Bias\nHigh Variance →", pos = 2, col = "gray30")
+
+grid()
+```
+## Inspect and Clean the Data
+
+```{r data-check}
+# View help page for Hitters data
+?Hitters
+
+# View the structure of the dataset
+dim(Hitters)
+sum(is.na(Hitters$Salary))  # Count missing values in the target variable
+
+# Remove rows with missing values
+Hitters <- na.omit(Hitters)
+dim(Hitters)  # New dimensions after removing NAs
+```
+
+## Prepare Data for glmnet
+
+```{r model-matrix}
+# Create design matrix x and response vector y
+x <- model.matrix(Salary ~ ., Hitters)[, -1]  # Remove intercept column
+y <- Hitters$Salary
+```
+
+## Fit Ridge Regression Model
+
+```{r ridge-default}
+# Fit ridge regression using default lambda grid
+ridge.mod <- glmnet(x, y, alpha = 0)
+ridge.mod
+
+# Check dimensions of coefficients matrix
+dim(coef(ridge.mod))
+
+# Examine coefficients for the 50th lambda value
+ridge.mod$lambda[50]
+coef(ridge.mod)[, 50]
+sqrt(sum(coef(ridge.mod)[-1, 50]^2))  # L2 norm of coefficients
+```
+
+## Custom Lambda Grid
+
+```{r ridge-custom}
+# Use a more detailed grid of lambda values
+grid <- 10^seq(10, -2, length = 100)
+ridge.mod <- glmnet(x, y, alpha = 0, lambda = grid)
+
+# Check lambda and coefficients at position 50
+ridge.mod$lambda[50]
+coef(ridge.mod)[, 50]
+sqrt(sum(coef(ridge.mod)[-1, 50]^2))
+```
+
+## Predict Coefficients at Specific Lambda
+
+```{r ridge-predict-coef}
+# Predict coefficients at lambda = 80
+predict(ridge.mod, s = 80, type = "coefficients")[1:20, ]
+```
+
+## Train/Test Split and Estimate Test Error
+
+```{r ridge-train-test}
+set.seed(123)
+train <- sample(1:nrow(x), 0.5 * nrow(x), replace = FALSE)
+x.test <- x[-train, ]
+y.test <- y[-train]
+
+# Fit model on training data
+ridge.mod <- glmnet(x[train, ], y[train], alpha = 0, lambda = grid)
+
+# Predict on test data using lambda = 4
+ridge.pred <- predict(ridge.mod, s = 4, newx = x.test)
+mean((ridge.pred - y.test)^2)  # Test MSE
+```
+
+## Compare with Intercept-Only Model
+
+```{r ridge-baseline}
+# Predict using intercept-only model (mean of y)
+mean((mean(y[train]) - y.test)^2)
+
+# Predict using very large lambda (very strong regularization)
+ridge.pred <- predict(ridge.mod, s = 1e10, newx = x.test)
+mean((ridge.pred - y.test)^2)
+```
+
+## Cross-Validation to Select Best Lambda
+
+```{r ridge-cv}
+set.seed(123)
+cv.out <- cv.glmnet(x[train, ], y[train], alpha = 1)
+plot(cv.out)
+
+# Extract best lambda and evaluate test error
+bestlam <- cv.out$lambda.min
+bestlam
+
+ridge.pred <- predict(ridge.mod, s = bestlam, newx = x.test)
+mean((ridge.pred - y.test)^2)
+```
+
+## Final Model on Full Data
+
+```{r ridge-final}
+# Fit on full data with default grid
+out <- glmnet(x, y, alpha = 1)
+
+# Coefficients using best lambda
+predict(out, type = "coefficients", s = bestlam)[1:20, ]
+```
+
+
+

@@ -1,0 +1,215 @@
+---
+title: "ECON 484 Lab 7 - Splines and GAMs"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Polynomial Regression, B-Splines, Natural Splines, Smoothing Splines and GAMs
+
+### Setup
+
+```{r}
+rm(list=ls())  # Clear environment
+setwd(dirname(rstudioapi::getActiveDocumentContext()$path))  # Set working directory to file location
+library(boot)     # For cross-validation
+library(splines)  # For B-splines and natural splines
+library(gam)      # For generalized additive models (GAM)
+library(ISLR2)    # For the Wage dataset
+```
+
+```{r}
+---
+title: "Manual Double-Lasso Regression"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+rm(list=ls())
+```
+
+## Double-Lasso via Double Selection Method
+
+This RMarkdown document demonstrates how to manually perform double-lasso regression and compares it with the implementation from the `hdm` package.
+
+### Step 1: Prepare Focal and Nuisance Variables
+
+```{r}
+library(ISLR2)
+Hitters <- na.omit(Hitters) 
+x <- model.matrix(Salary~., Hitters)[, -1]
+y <- Hitters$Salary
+Hits <- as.matrix(Hitters$Hits)  # focal variable
+nuisance <- as.matrix(x[,-2])  # nuisance variables
+
+## Step 1: select variables that predict outcomes
+n <- nrow(nuisance)  # number of observations
+p <- ncol(nuisance)  # number of nuisance variables
+
+# Formula for lambda can be found on page 51 of Urminsky et al. (2016)
+sd_initial <- sd(residuals(lm(y~Hits)))  # initial lambda depends on the sd of residuals (of a simple model)
+lambda1 <- 1.1*sd_initial/sqrt(n)*qnorm(1-(0.1/(2*p*log(n))))  # formula
+lambda1  # initial lambda is 90.50455
+
+k <- 1  # iteration number
+while (k < 15) {
+  fit_y <- glmnet(nuisance, y, lambda=lambda1)  # LASSO of y on nuisance variables
+  b <- coef(fit_y, s=lambda1)  # coefficients
+  e <- y - predict(fit_y, nuisance)  # residuals
+  s <- sd(e)  # new sd of residuals
+  lambda1 <- 1.1*s/sqrt(n)*qnorm(1-(0.1/(2*p*log(n))))  # update lambda using the new sd of residuals
+  print(lambda1)
+  k <- k+1
+}
+b  # "Runs", "RBI", "Walks", "CRuns", "CRBI" and "PutOuts" have nonzero coefficients
+
+
+
+```
+
+### Step 3: LASSO of Focal Variable on Nuisance Variables
+
+```{r}
+sd_initial <- sd(residuals(lm(Hits ~ 1)))
+lambda1 <- 1.1 * sd_initial / sqrt(n) * qnorm(1 - (0.1 / (2 * p * log(n))))
+k <- 1
+
+while (k < 15) {
+  fit_Hits <- glmnet(nuisance, Hits, lambda = lambda1)
+  b <- coef(fit_Hits, s = lambda1)
+  e <- Hits - predict(fit_Hits, nuisance)
+  s <- sd(e)
+  lambda1 <- 1.1 * s / sqrt(n) * qnorm(1 - (0.1 / (2 * p * log(n))))
+  k <- k + 1
+}
+b  # nonzero coefficients for focal variable model
+```
+
+### Step 4: OLS with Selected Variables
+
+```{r}
+use <- union(which(abs(fit_y$beta) > .0001), which(abs(fit_Hits$beta) > .0001))
+fit_final <- lm(y ~ Hits + nuisance[, use])
+summary(fit_final)
+```
+
+### Step 5: Use `hdm` Package
+
+```{r}
+double.lasso <- rlassoEffects(x, y, index = "Hits", method = "double selection")
+summary(double.lasso)
+```
+          # all variables except Hits
+
+
+### Polynomial Regression
+
+```{r}
+attach(Wage)  # Make Wage variables accessible
+set.seed(123)
+
+# Cross-validation to choose optimal polynomial degree
+cv.error <- c()
+for (i in 1:15) {
+  glm.fit <- glm(wage ~ poly(age, i))
+  cv.error[i] <- cv.glm(Wage, glm.fit, K=10)$delta[2]
+}
+
+plot(1:15, cv.error, type="b", xlab="Degree", ylab="CV Error")
+which.min(cv.error)
+```
+
+### B-Splines
+
+```{r}
+agelims <- range(age)
+age.grid <- seq(from = agelims[1], to = agelims[2])
+
+basis <- bs(age, knots = c(25, 40, 60))
+par(mfrow = c(2, 3))
+for (i in 1:ncol(basis)) {
+  plot(age, basis[, i], main = paste("basis", i))
+}
+dev.off()
+
+# Fit spline regression with knots
+fit <- lm(wage ~ bs(age, knots = c(25, 40, 60)))
+pred <- predict(fit, newdata = list(age = age.grid), se = TRUE)
+
+plot(age, wage, col = "gray")
+lines(age.grid, pred$fit, lwd = 2)
+lines(age.grid, pred$fit + 2 * pred$se, lty = "dashed")
+lines(age.grid, pred$fit - 2 * pred$se, lty = "dashed")
+```
+
+### Natural Splines
+
+```{r}
+fit2 <- lm(wage ~ ns(age, df = 4))
+pred2 <- predict(fit2, newdata = list(age = age.grid), se = TRUE)
+par(mfrow = c(1, 1))
+# Step 2: Create plot first
+plot(age, wage, col = "gray", main = "Natural Spline vs Polynomial")
+
+# Step 3: Add natural spline fit
+lines(age.grid, pred2$fit, col = "red", lwd = 2)
+lines(age.grid, pred2$fit + 2 * pred2$se, lty = "dashed", col = "red")
+lines(age.grid, pred2$fit - 2 * pred2$se, lty = "dashed", col = "red")
+
+# Step 4: Fit and plot polynomial of degree 15
+poly.15 <- lm(wage ~ poly(age, 15))
+pred.15 <- predict(poly.15, newdata = list(age = age.grid))
+lines(age.grid, pred.15, col = "blue", lwd = 2)
+
+# Optional: Add natural spline with 15 df for comparison
+fit.15 <- lm(wage ~ ns(age, df = 15))
+pred15 <- predict(fit.15, newdata = list(age = age.grid), se = TRUE)
+lines(age.grid, pred15$fit, col = "green", lwd = 2)
+
+# Add legend
+legend("topright",
+       legend = c("Natural Spline (df=4)", "Polynomial (deg=15)", "Natural Spline (df=15)"),
+       col = c("red", "blue", "green"),
+       lty = 1, lwd = 2, cex = 0.8)
+```
+
+### Smoothing Splines
+
+```{r}
+plot(age, wage, xlim = agelims, cex = .5, col = "darkgrey")
+title("Smoothing Spline")
+
+fit <- smooth.spline(age, wage, df = 16)
+fit2 <- smooth.spline(age, wage, cv = TRUE)
+
+lines(fit, col = "red", lwd = 2)
+lines(fit2, col = "blue", lwd = 2)
+
+legend("topright", legend = c("16 DF", paste(round(fit2$df, 1), "DF")), col = c("red", "blue"), lty = 1, lwd = 2, cex = .8)
+```
+
+### Generalized Additive Models (GAMs)
+
+```{r}
+gam1 <- lm(wage ~ ns(year, 4) + ns(age, 5) + education, data = Wage)
+gam.m3 <- gam(wage ~ s(year, 4) + s(age, 5) + education, data = Wage)
+
+par(mfrow = c(1, 3))
+plot(gam.m3, se = TRUE, col = "blue")
+plot.Gam(gam1, se = TRUE, col = "red")
+dev.off()
+
+gam.m1 <- gam(wage ~ s(age, 5) + education, data = Wage)
+gam.m2 <- gam(wage ~ year + s(age, 5) + education, data = Wage)
+
+anova(gam.m1, gam.m2, gam.m3, test = "F")
+
+preds_m2 <- predict(gam.m2, newdata = Wage)
+mean((preds_m2 - Wage$wage)^2)
+
+preds_m3 <- predict(gam.m3, newdata = Wage)
+mean((preds_m3 - Wage$wage)^2)
+```

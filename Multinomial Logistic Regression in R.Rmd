@@ -1,0 +1,152 @@
+---
+title: "Lab: Multinomial Logistic Regression in R"
+author: "Khashayar Pourtaheri"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## 📦 Objective
+
+In this lab, we will learn how to:
+
+- Use multinomial logistic regression with a categorical outcome variable with 3+ levels.
+- Fit and interpret the model using the `nnet::multinom()` function.
+- Visualize predicted probabilities.
+- Evaluate model accuracy.
+
+---
+
+## 📁 Packages and Data Preparation
+
+```{r}
+install.packages("nnet")
+install.packages("ggplot2")
+install.packages("dplyr")
+
+library(nnet)
+library(ggplot2)
+library(dplyr)
+data(mtcars)
+
+# Create a 3-level categorical outcome: mpg_level
+mtcars$mpg_level <- cut(mtcars$mpg,
+                        breaks = quantile(mtcars$mpg, probs = c(0, 0.33, 0.66, 1)),
+                        labels = c("Low", "Medium", "High"),
+                        include.lowest = TRUE)
+mtcars$mpg_level <- as.factor(mtcars$mpg_level)
+
+table(mtcars$mpg_level)
+```
+
+---
+
+## 🧮 Fit the Multinomial Logistic Regression
+
+```{r}
+model <- multinom(mpg_level ~ wt + hp, data = mtcars)
+summary(model)
+```
+
+To interpret model coefficients as relative risk ratios:
+
+```{r}
+exp(coef(model))
+```
+
+---
+
+## 📊 Evaluate Model Performance
+
+```{r}
+# Predicted class
+pred_class <- predict(model, type = "class")
+
+# Confusion matrix
+table(Predicted = pred_class, Actual = mtcars$mpg_level)
+
+# Accuracy
+mean(pred_class == mtcars$mpg_level)
+```
+
+---
+
+## 📈 Visualize Predicted Probabilities
+
+```{r}
+# Add predicted probabilities to dataset
+mtcars$prob_low <- predict(model, type = "probs")[, "Low"]
+mtcars$prob_med <- predict(model, type = "probs")[, "Medium"]
+mtcars$prob_high <- predict(model, type = "probs")[, "High"]
+
+# Plot
+ggplot(mtcars, aes(x = wt)) +
+  geom_line(aes(y = prob_low, color = "Low")) +
+  geom_line(aes(y = prob_med, color = "Medium")) +
+  geom_line(aes(y = prob_high, color = "High")) +
+  labs(y = "Predicted Probability", title = "Predicted mpg Category vs. Weight") +
+  theme_minimal()
+```
+
+---
+
+## 🧩 Predict on New Data (Optional)
+
+```{r}
+newdata <- data.frame(wt = c(2.5, 3.2, 3.8), hp = c(90, 110, 130))
+predict(model, newdata = newdata, type = "probs")
+```
+
+---
+
+## ✅ Wrap-Up
+
+- Multinomial logistic regression is used when the outcome variable has more than two categories.
+- It extends binary logistic regression by estimating the odds for each outcome relative to a baseline.
+- Visualization of predicted probabilities helps understand variable effects intuitively.
+
+---
+
+## 🔁 Monte Carlo Simulation (Bonus)
+
+```{r}
+# Set the random seed
+set.seed(1234567)
+
+# Set sample size and number of simulations
+n <- 1000
+r <- 10000
+
+# Set true parameters: betas and sd of u
+b0 <- 1
+b1 <- 0.5
+su <- 2
+
+# Initialize b0hat and b1hat to store results
+b0hat <- numeric(r)
+b1hat <- numeric(r)
+
+# Draw a sample of x, fixed over replications
+x <- rnorm(n, 4, 1)
+
+# Repeat r times
+for (j in 1:r) {
+  # Draw a sample of y with x-dependent mean for u
+  u <- rnorm(n, (x - 4) / 5, su)
+  y <- b0 + b1 * x + u
+  
+  # Estimate parameters by OLS and store them
+  bhat <- coefficients(lm(y ~ x))
+  b0hat[j] <- bhat["(Intercept)"]
+  b1hat[j] <- bhat["x"]
+}
+
+# MC estimate of expected values and variances
+mean(b0hat)
+mean(b1hat)
+var(b0hat)
+var(b1hat)
+```

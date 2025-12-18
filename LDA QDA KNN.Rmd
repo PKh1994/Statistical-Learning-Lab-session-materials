@@ -1,0 +1,136 @@
+
+---
+title: "ECON 484 Lab 5 LDA QDA KNN"
+author: "Khashayar Pourtaheri"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+rm(list=ls())
+setwd(dirname(rstudioapi::getActiveDocumentContext()$path))
+```
+
+## Libraries
+
+```{r libraries}
+library(MASS)
+library(class)
+library(DescTools)
+library(verification)
+library(ISLR2)
+```
+
+## Load Data and Split
+
+```{r data-prep}
+attach(Smarket)
+train <- (Year < 2005)
+Smarket.2005 <- Smarket[!train, ]
+Direction.2005 <- Direction[!train]
+cor(Smarket[, -9])
+```
+
+## LDA (Multivariate)
+
+```{r lda-model}
+lda.fit <- lda(Direction ~ Lag1 + Lag2, data = Smarket, subset = train)
+lda.fit
+```
+
+## Manual Coefficient Calculation (Optional)
+
+```{r lda-coeff}
+up <- (Direction == "Up")
+up.group <- Smarket[train & up,]
+down.group <- Smarket[train & !up,]
+
+cov.up <- cov(up.group[,c(2,3)])
+cov.down <- cov(down.group[,c(2,3)])
+n.up <- nrow(up.group); n.down <- nrow(down.group)
+n <- nrow(Smarket[train,])
+K <- 2
+Sigma <- 1/(n - K) * (cov.up * (n.up - 1) + cov.down * (n.down - 1))
+Sigma.inv <- solve(Sigma)
+
+mu2_mu1 <- c(mean(up.group$Lag1)-mean(down.group$Lag1), mean(up.group$Lag2)-mean(down.group$Lag2))
+coeff.vec <- Sigma.inv %*% mu2_mu1
+v.scalar <- sqrt(t(coeff.vec) %*% Sigma %*% coeff.vec)
+myLD1 <- coeff.vec/as.numeric(v.scalar)
+myLD1
+```
+
+## LDA Prediction
+
+```{r lda-predict}
+lda.pred <- predict(lda.fit, Smarket.2005)
+lda.class <- lda.pred$class
+table(lda.class, Direction.2005)
+1 - mean(lda.class == Direction.2005)
+```
+
+## ROC Curve Manual
+
+```{r lda-roc-manual}
+n.up <- nrow(Smarket.2005[Direction.2005=="Up",])
+n.down <- nrow(Smarket.2005[Direction.2005=="Down",])
+grid <- seq(0, 1, by=0.001)
+true_pos <- c()
+false_pos <- c()
+
+for (thres in grid) {
+  pred.out <- rep("Down", nrow(Smarket.2005))
+  pred.out[lda.pred$posterior[, 2] > thres] <- "Up"
+  confusion_table <- table(pred.out, Direction.2005)
+  
+  if ("Up" %in% rownames(confusion_table)) {
+    true_pos <- c(true_pos, confusion_table["Up",2]/n.up)
+    false_pos <- c(false_pos, confusion_table["Up",1]/n.down)
+  } else {
+    true_pos <- c(true_pos, 0)
+    false_pos <- c(false_pos, 0)
+  }
+}
+
+plot(false_pos, true_pos, type = "l", col = "blue", xlab = "False Positive Rate", ylab = "True Positive Rate", main = "ROC Curve")
+abline(0, 1, lty = 2)
+AUC(false_pos, true_pos)
+```
+
+## ROC with Verification
+
+```{r lda-roc-verification}
+Direction.2005.num <- ifelse(Direction.2005=="Up", 1, 0)
+data_ROC <- data.frame(Direction.2005.num, lda.pred$posterior[, 2])
+names(data_ROC) <- c("true", "pred_prob")
+
+roc.plot(data_ROC$true, data_ROC$pred_prob)
+roc.area(data_ROC$true, data_ROC$pred_prob)
+```
+
+## QDA
+
+```{r qda}
+qda.fit <- qda(Direction ~ Lag1 + Lag2, data = Smarket, subset = train)
+qda.fit
+
+qda.class <- predict(qda.fit, Smarket.2005)$class
+table(qda.class, Direction.2005)
+1 - mean(qda.class == Direction.2005)
+```
+
+## KNN
+
+```{r knn}
+train.X <- cbind(Lag1, Lag2)[train, ]
+test.X <- cbind(Lag1, Lag2)[!train, ]
+train.Direction <- Direction[train]
+
+set.seed(123)
+knn.pred <- knn(train.X, test.X, train.Direction, k = 1)
+table(knn.pred, Direction.2005)
+(68 + 58) / nrow(Smarket.2005)
+
+knn.pred <- knn(train.X, test.X, train.Direction, k = 3)
+table(knn.pred, Direction.2005)
+(63 + 55) / nrow(Smarket.2005)
+```

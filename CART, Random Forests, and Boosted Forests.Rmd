@@ -1,0 +1,179 @@
+---
+title: "ECON 484 Lab 8: CART, Random Forests, and Boosted Forests"
+date: "5/21/2025"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+### Classification & Regression Trees (CART), Random Forests (RF), and Boosted Forests (BF)
+
+```{r load-packages}
+# Clear environment and set working directory
+rm(list = ls())
+setwd(dirname(rstudioapi::getActiveDocumentContext()$path))
+
+# Load required packages
+library(tree)   # for CART
+library(grf)    # for RF and BF
+```
+
+## CART
+### Load and prepare data
+```{r load-carseats}
+library(ISLR2)
+data(Carseats)
+
+# Recode "Sales" into binary classification
+High <- factor(ifelse(Carseats$Sales <= 8, "No", "Yes"))
+Carseats <- data.frame(Carseats, High)
+```
+
+### Fit classification tree
+```{r fit-cart-classification}
+tree.carseats <- tree(High ~ . - Sales, data = Carseats)
+summary(tree.carseats)
+plot(tree.carseats)
+text(tree.carseats, pretty = 0)
+```
+
+### Train-test split and error evaluation
+```{r split-cart-test}
+set.seed(123)
+train <- sample(1:nrow(Carseats), 0.5 * nrow(Carseats))
+tree.carseats <- tree(High ~ . - Sales, data = Carseats, subset = train)
+Carseats.test <- Carseats[-train, ]
+High.test <- High[-train]
+tree.pred <- predict(tree.carseats, Carseats.test, type = "class")
+table(tree.pred, High.test)
+mean(tree.pred != High.test)  # test error
+```
+
+### Prune tree using cross-validation
+```{r prune-cart}
+set.seed(123)
+cv.carseats <- cv.tree(tree.carseats, FUN = prune.misclass)
+par(mfrow = c(1, 2))
+plot(cv.carseats$size, cv.carseats$dev, type = "b")
+plot(cv.carseats$k, cv.carseats$dev, type = "b")
+
+# Fit pruned tree
+prune.carseats <- prune.misclass(tree.carseats, best = 13)
+plot(prune.carseats)
+text(prune.carseats, pretty = 0)
+
+# Evaluate pruned tree
+tree.pred <- predict(prune.carseats, Carseats.test, type = "class")
+table(tree.pred, High.test)
+mean(tree.pred != High.test)
+```
+
+### Regression tree on continuous outcome
+```{r cart-regression}
+tree.carseats <- tree(Sales ~ . - High, data = Carseats, subset = train)
+summary(tree.carseats)
+plot(tree.carseats)
+text(tree.carseats, pretty = 0)
+
+# Prune regression tree
+cv.carseats <- cv.tree(tree.carseats)
+plot(cv.carseats$size, cv.carseats$dev, type = "b")
+prune.carseats <- prune.tree(tree.carseats, best = 6)
+plot(prune.carseats)
+text(prune.carseats, pretty = 0)
+
+# Evaluate test MSE
+Sales.test <- Carseats$Sales[-train]
+yhat <- predict(tree.carseats, newdata = Carseats.test)
+mean((yhat - Sales.test)^2)  # MSE unpruned
+yhat <- predict(prune.carseats, newdata = Carseats.test)
+mean((yhat - Sales.test)^2)  # MSE pruned
+```
+
+## Random Forest (RF) with `grf`
+```{r rf-grf}
+# Load Boston data
+library(ISLR2)
+data(Boston)
+
+# Prepare predictors and response
+x <- Boston[, -c(4, 14)]  # drop 'black' and 'medv'
+y <- Boston$medv
+
+# Fit bagging model (mtry = all features)
+set.seed(123)
+bag.boston <- regression_forest(x, y, mtry = 12)
+mean(bag.boston$debiased.error)
+
+# Increase trees
+bag.boston <- regression_forest(x, y, num.trees = 5000, mtry = 12)
+mean(bag.boston$debiased.error)
+
+# Fit RF (mtry = sqrt(p))
+rf.boston <- regression_forest(x, y, num.trees = 5000, mtry = 3)
+mean(rf.boston$debiased.error)
+```
+
+### Compare variance estimates
+```{r rf-variance}
+idx <- 30
+bag.pred <- predict(bag.boston, x[idx, ], estimate.variance = TRUE)
+rf.pred <- predict(rf.boston, x[idx, ], estimate.variance = TRUE)
+
+pred.data <- data.frame(
+  type = c("Bagging", "RF"),
+  pred = c(bag.pred$predictions, rf.pred$predictions),
+  se = sqrt(c(bag.pred$variance.estimates, rf.pred$variance.estimates))
+)
+
+library(ggplot2)
+ggplot(pred.data, aes(x = type, y = pred, group = type)) +
+  geom_point() +
+  geom_errorbar(aes(ymin = pred - 1.96 * se, ymax = pred + 1.96 * se, color = type), width = 0.1) +
+  geom_hline(yintercept = y[idx], linetype = "dashed") +
+  geom_text(aes(0, y[idx], label = "Truth", vjust = -1, hjust = -0.5))
+```
+
+### Tune RF automatically
+```{r rf-tuned}
+set.seed(123)
+rf.boston <- regression_forest(x, y, tune.parameters = "all")
+rf.boston$tunable.params
+mean(rf.boston$debiased.error)
+
+# Variable importance
+variable_importance(rf.boston)
+```
+
+## Boosted Forest (BF)
+```{r bf-boosted}
+set.seed(123)
+boost.boston <- boosted_regression_forest(x, y, tune.parameters = "all")
+boost.boston$error  # check OOB errors
+
+# Prediction for a specific case
+boost.pred <- predict(boost.boston, x[1, ])
+boost.pred
+```
+
+## Bonus: BART example
+```{r bart-model}
+library(BART)
+x <- Boston[, 1:12]
+y <- Boston$medv
+xtrain <- x[train, ]
+ytrain <- y[train]
+xtest <- x[-train, ]
+ytest <- y[-train]
+
+set.seed(1)
+bartfit <- gbart(xtrain, ytrain, x.test = xtest)
+yhat.bart <- bartfit$yhat.test.mean
+mean((ytest - yhat.bart)^2)
+
+ord <- order(bartfit$varcount.mean, decreasing = TRUE)
+bartfit$varcount.mean[ord]
+```
+
